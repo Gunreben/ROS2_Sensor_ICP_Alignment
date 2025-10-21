@@ -1,0 +1,42 @@
+# Configuration file for LiDAR-Camera calibration
+
+# ROS2 bag file path
+bag_path: "/mnt/Lo/Calibration/rosbag2_2025_08_06-06_59_24_3.mcap"
+
+# Point cloud topics
+topics:
+  zed2i: "/zed/zed_node/point_cloud/cloud_registered"
+  ouster: "/ouster/points"
+
+# Number of frames to extract and process
+num_frames: 5
+
+# Initial transformation estimate (4x4 matrix or xyz + rpy)
+# This is a rough manual alignment to help ICP converge
+# Format: [x, y, z, roll, pitch, yaw] (meters and radians)
+# Example: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] for identity
+initial_transform:
+  x: 0.186
+  y: 0.0
+  z: 0.982
+  roll: 0.0
+  pitch: -0.375
+  yaw: -3.142
+
+# ICP parameters
+icp:
+  max_iterations: 100
+  max_correspondence_distance: 0.5  # meters
+  relative_fitness: 1e-6
+  relative_rmse: 1e-6
+  
+# Preprocessing parameters
+preprocessing:
+  voxel_size: 0.2  # meters, for downsampling (increase if you see 'voxel_size is too small')
+  remove_outliers: true
+  outlier_nb_neighbors: 20
+  outlier_std_ratio: 2.0
+
+# Output directory for extracted point clouds
+output_dir: "./output"
+

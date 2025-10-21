@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+env/
+ENV/
+
+# Output data
+output/
+*.pcd
+*.ply
+*.npy
+*.bag
+*.mcap
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Calibration results
+calibration_summary.txt
+calibration.urdf
+final_transformation.npy
+combined_aligned.pcd
+
+# Keep example config but ignore user configs
+# config.yaml  # Uncomment this if you want to ignore user-specific configs
+
