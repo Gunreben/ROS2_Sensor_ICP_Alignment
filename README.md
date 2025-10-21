@@ -39,7 +39,7 @@ bag_path: "/path/to/your/rosbag.mcap"
 
 # Point cloud topic names
 topics:
-  zed2i: "/zed2i/zed_node/point_cloud/cloud_registered"
+  zed2i: "/zed/zed_node/point_cloud/cloud_registered"
   ouster: "/ouster/points"
 
 # Number of frames to extract and process
@@ -64,7 +64,7 @@ If you don't know your topic names, inspect your bag file:
 pip install rosbags-cli
 
 # List topics in your bag
-rosbags-info /path/to/your/rosbag.mcap
+ros2 bag info /path/to/your/rosbag.mcap
 ```
 
 ### 3. Run the calibration
