@@ -39,6 +39,14 @@ def validate_config(config):
     # Check bag file exists
     if not Path(config['bag_path']).exists():
         raise FileNotFoundError(f"Bag file not found: {config['bag_path']}")
+
+    frame_timestep_sec = config.get('frame_timestep_sec')
+    if frame_timestep_sec is not None and frame_timestep_sec < 0:
+        raise ValueError("frame_timestep_sec must be non-negative")
+
+    max_sync_diff_ms = config.get('sync', {}).get('max_diff_ms', 40.0)
+    if max_sync_diff_ms <= 0:
+        raise ValueError("sync.max_diff_ms must be positive")
     
     return True
 
@@ -78,7 +86,9 @@ def run_pipeline(config_path, extract=True, calibrate_flag=True, visualize_flag=
             config['bag_path'],
             config['topics'],
             config['num_frames'],
-            config['output_dir']
+            config['output_dir'],
+            config.get('frame_timestep_sec'),
+            config.get('sync', {}).get('max_diff_ms', 40.0),
         )
         
         if not frame_pairs:

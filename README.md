@@ -7,7 +7,7 @@ This tool calibrates a ZED2i stereo camera and Ouster LiDAR sensor by extracting
 - Extract synchronized point cloud frames from ROS2 bags (MCAP format)
 - Configurable number of frames for robust calibration
 - Manual initial alignment support for better ICP convergence
-- Point-to-plane ICP with preprocessing (downsampling, outlier removal)
+- Multi-stage GICP / point-to-plane registration with preprocessing
 - Multi-frame calibration with transformation averaging
 - Interactive visualization of alignment results
 - Automatic export to URDF format
@@ -44,6 +44,12 @@ topics:
 
 # Number of frames to extract and process
 num_frames: 5
+
+# Optional spacing between frames in seconds
+frame_timestep_sec: 2.0
+
+sync:
+  max_diff_ms: 40.0
 
 # Initial transformation estimate (rough manual alignment)
 initial_transform:
@@ -143,11 +149,13 @@ python calibrate_icp.py
 ```
 
 This performs:
+- Timestamp-gated frame pairing
+- Optional overlap cropping in the target frame
 - Voxel downsampling (configurable)
 - Statistical outlier removal
 - Normal estimation
-- Point-to-plane ICP alignment
-- Transformation averaging (if multiple frames)
+- Multi-stage GICP refinement
+- Quality-filtered transformation averaging (if multiple frames)
 
 ### Step 5: Visualize
 
@@ -178,20 +186,37 @@ Copy the generated URDF into your robot description file.
 
 ```yaml
 icp:
-  max_iterations: 100           # Maximum ICP iterations
-  max_correspondence_distance: 0.5  # Max distance for point correspondence (meters)
+  method: "generalized"         # "generalized" or "point_to_plane"
+  max_iterations: 100           # Fallback if stages are not configured
+  max_correspondence_distance: 0.5  # Fallback if stages are not configured
   relative_fitness: 1e-6        # Convergence criterion
   relative_rmse: 1e-6           # Convergence criterion
+  min_fitness: 0.25             # Reject weak frame-level results
+  max_inlier_rmse: 0.25         # Reject noisy frame-level results
+  min_keep_ratio: 0.6           # Keep at least this fraction of frames
+  stages:
+    - voxel_size: 0.20
+      max_correspondence_distance: 0.50
+      max_iterations: 60
+    - voxel_size: 0.10
+      max_correspondence_distance: 0.20
+      max_iterations: 80
+    - voxel_size: 0.05
+      max_correspondence_distance: 0.10
+      max_iterations: 120
 ```
 
 ### Preprocessing Parameters
 
 ```yaml
 preprocessing:
-  voxel_size: 0.05              # Voxel size for downsampling (meters)
+  voxel_size: 0.05              # Fallback voxel size if stages are not configured
   remove_outliers: true         # Enable outlier removal
   outlier_nb_neighbors: 20      # Neighbors for outlier detection
   outlier_std_ratio: 2.0        # Standard deviation threshold
+  crop_overlap: true            # Crop clouds to overlapping AABB using initial transform
+  overlap_padding: 0.50         # Padding around overlap crop in meters
+  min_crop_points: 500          # Skip crop if too few points would remain
 ```
 
 ## Troubleshooting
@@ -203,10 +228,11 @@ preprocessing:
    - Use CAD model information
    - Visualize before alignment to estimate the transform
 
-2. **Adjust ICP parameters**
-   - Increase `max_correspondence_distance` for larger initial misalignment
-   - Increase `max_iterations`
-   - Adjust `voxel_size` (larger = faster but less precise)
+2. **Adjust registration parameters**
+   - Tighten or loosen `sync.max_diff_ms` depending on timestamp quality
+   - Tune the coarse-to-fine `icp.stages`
+   - Increase `overlap_padding` if cropping removes too much shared structure
+   - Temporarily disable `crop_overlap` to compare behavior
 
 3. **Check data quality**
    - Ensure sufficient overlap between sensors
@@ -288,14 +314,14 @@ def preprocess_point_cloud(pcd, voxel_size, remove_outliers=True, nb_neighbors=2
 
 ### Multi-stage ICP
 
-For difficult cases, use coarse-to-fine ICP:
+For difficult cases, use coarse-to-fine registration:
 
 ```python
-# Coarse alignment
-result_coarse = perform_icp(source, target, initial, max_correspondence_distance=1.0)
-
-# Fine alignment
-result_fine = perform_icp(source, target, result_coarse.transformation, max_correspondence_distance=0.1)
+# Configure multiple stages in config.yaml or modify build_registration_stages()
+# Example defaults:
+# - 0.20 m voxel / 0.50 m correspondence
+# - 0.10 m voxel / 0.20 m correspondence
+# - 0.05 m voxel / 0.10 m correspondence
 ```
 
 ### Robust transformation averaging

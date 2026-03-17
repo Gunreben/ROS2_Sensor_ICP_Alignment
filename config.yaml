@@ -1,41 +1,68 @@
 # Configuration file for LiDAR-Camera calibration
 
 # ROS2 bag file path
-bag_path: "/mnt/Lo/Calibration/rosbag2_2025_08_06-06_59_24_3.mcap"
+bag_path: "/home/gunreben/Documents/oberholz_calibration_cleaned/calibration_run_4_processed.mcap"
 
 # Point cloud topics
 topics:
-  zed2i: "/zed/zed_node/point_cloud/cloud_registered"
+  zed2i: "/zed/zed_node/point_cloud/cloud_registered/filtered"
   ouster: "/ouster/points"
 
 # Number of frames to extract and process
 num_frames: 5
+
+# Optional spacing between extracted frames in seconds.
+# Example: with num_frames: 5 and frame_timestep_sec: 2.0, frames are sampled
+# near 0s, 2s, 4s, 6s, and 8s from the first selected frame.
+frame_timestep_sec: 4.0
+
+# Timestamp matching tolerance when pairing ZED and Ouster frames.
+# Higher values are more forgiving but increase temporal distortion risk.
+sync:
+  max_diff_ms: 40.0
 
 # Initial transformation estimate (4x4 matrix or xyz + rpy)
 # This is a rough manual alignment to help ICP converge
 # Format: [x, y, z, roll, pitch, yaw] (meters and radians)
 # Example: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] for identity
 initial_transform:
-  x: 0.186
-  y: 0.0
-  z: 0.982
-  roll: 0.0
-  pitch: -0.375
-  yaw: -3.142
+  x: -0.026789
+  y: -0.0098001
+  z: 0.035757
+  roll: -0.019154
+  pitch: -0.401029
+  yaw: -3.126174
 
 # ICP parameters
 icp:
-  max_iterations: 100
-  max_correspondence_distance: 0.5  # meters
+  method: "generalized"
+  max_iterations: 1000
+  max_correspondence_distance: 0.5  # meters, used as fallback when no stages are defined
   relative_fitness: 1e-6
   relative_rmse: 1e-6
+  min_fitness: 0.25
+  max_inlier_rmse: 0.25
+  min_keep_ratio: 0.6
+  stages:
+    - voxel_size: 0.20
+      max_correspondence_distance: 0.50
+      max_iterations: 60
+    - voxel_size: 0.10
+      max_correspondence_distance: 0.20
+      max_iterations: 80
+    - voxel_size: 0.05
+      max_correspondence_distance: 0.10
+      max_iterations: 120
   
 # Preprocessing parameters
 preprocessing:
-  voxel_size: 0.2  # meters, for downsampling (increase if you see 'voxel_size is too small')
+  voxel_size: 0.2  # meters, used as fallback when no stages are defined
   remove_outliers: true
   outlier_nb_neighbors: 20
   outlier_std_ratio: 2.0
+  crop_overlap: true
+  overlap_padding: 0.50  # meters
+  min_crop_points: 500
 
 # Output directory for extracted point clouds
 output_dir: "./output"

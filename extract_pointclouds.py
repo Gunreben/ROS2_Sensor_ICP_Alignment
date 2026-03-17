@@ -11,6 +11,9 @@ from rosbags.highlevel import AnyReader
 import open3d as o3d
 
 
+DEFAULT_MAX_SYNC_DIFF_NS = 40_000_000  # 40 ms
+
+
 def read_point_field(cloud_data, field, point_step, num_points):
     """Read a specific field from PointCloud2 data"""
     dtype_map = {
@@ -73,7 +76,56 @@ def pointcloud2_to_array(msg):
     return points
 
 
-def extract_pointclouds(bag_path, topics, num_frames, output_dir):
+def select_frame_messages(messages, num_frames, frame_timestep_sec=None):
+    """Select messages either consecutively or at fixed time intervals."""
+    if num_frames <= 0 or not messages:
+        return []
+
+    if frame_timestep_sec is None or frame_timestep_sec <= 0:
+        return messages[:num_frames]
+
+    timestep_ns = int(frame_timestep_sec * 1e9)
+    start_ts = messages[0][0]
+    selected_messages = []
+    message_idx = 0
+
+    for frame_idx in range(num_frames):
+        target_ts = start_ts + frame_idx * timestep_ns
+
+        while message_idx < len(messages) and messages[message_idx][0] < target_ts:
+            message_idx += 1
+
+        if message_idx >= len(messages):
+            break
+
+        selected_messages.append(messages[message_idx])
+        message_idx += 1
+
+    return selected_messages
+
+
+def find_closest_message(messages, target_ts):
+    """Find the message closest in time to the target timestamp."""
+    closest_message = None
+    min_diff = float('inf')
+
+    for timestamp, msg in messages:
+        time_diff = abs(timestamp - target_ts)
+        if time_diff < min_diff:
+            min_diff = time_diff
+            closest_message = (timestamp, msg)
+
+    return closest_message, min_diff
+
+
+def extract_pointclouds(
+    bag_path,
+    topics,
+    num_frames,
+    output_dir,
+    frame_timestep_sec=None,
+    max_sync_diff_ms=40.0,
+):
     """
     Extract point cloud frames from ROS2 bag
     
@@ -82,6 +134,8 @@ def extract_pointclouds(bag_path, topics, num_frames, output_dir):
         topics: Dictionary with 'zed2i' and 'ouster' topic names
         num_frames: Number of frames to extract
         output_dir: Directory to save extracted point clouds
+        frame_timestep_sec: Optional time spacing between selected frames in seconds
+        max_sync_diff_ms: Maximum allowed timestamp delta between paired frames
     
     Returns:
         List of tuples (zed_pcd_path, ouster_pcd_path, timestamp)
@@ -94,6 +148,16 @@ def extract_pointclouds(bag_path, topics, num_frames, output_dir):
     print(f"Extracting {num_frames} frames from topics:")
     print(f"  ZED2i: {topics['zed2i']}")
     print(f"  Ouster: {topics['ouster']}")
+    if frame_timestep_sec is not None and frame_timestep_sec > 0:
+        print(f"  Frame spacing: {frame_timestep_sec:.3f} seconds")
+    else:
+        print("  Frame spacing: consecutive synchronized frames")
+    print(f"  Max sync delta: {max_sync_diff_ms:.1f} ms")
+
+    try:
+        max_sync_diff_ns = int(float(max_sync_diff_ms) * 1e6)
+    except Exception:
+        max_sync_diff_ns = DEFAULT_MAX_SYNC_DIFF_NS
     
     extracted_pairs = []
     
@@ -132,34 +196,30 @@ def extract_pointclouds(bag_path, topics, num_frames, output_dir):
         zed_messages.sort(key=lambda x: x[0])
         ouster_messages.sort(key=lambda x: x[0])
 
+        selected_zed_messages = select_frame_messages(
+            zed_messages,
+            num_frames,
+            frame_timestep_sec=frame_timestep_sec,
+        )
+
+        if frame_timestep_sec is not None and frame_timestep_sec > 0:
+            print(f"Selected {len(selected_zed_messages)} ZED frames using timestamp spacing")
+
         # Extract synchronized frame pairs
-        frame_idx = 0
+        for frame_idx, (zed_ts, zed_msg) in enumerate(selected_zed_messages):
+            closest_ouster, min_diff = find_closest_message(ouster_messages, zed_ts)
 
-        for zed_ts, zed_msg in zed_messages:
-            if frame_idx >= num_frames:
-                break
-
-            # Find closest Ouster message in time
-            min_diff = float('inf')
-            closest_ouster_idx = -1
-
-            for ous_idx, (ous_ts, _) in enumerate(ouster_messages):
-                time_diff = abs(ous_ts - zed_ts)
-                if time_diff < min_diff:
-                    min_diff = time_diff
-                    closest_ouster_idx = ous_idx
-
-            if closest_ouster_idx == -1:
+            if closest_ouster is None:
                 continue
 
-            # Skip if time difference is too large (> 100ms)
-            if min_diff > 100_000_000:  # 100ms in nanoseconds
+            # Skip if time difference is too large
+            if min_diff > max_sync_diff_ns:
                 continue
 
             # Convert messages to point clouds
             try:
                 zed_points = pointcloud2_to_array(zed_msg)
-                ouster_points = pointcloud2_to_array(ouster_messages[closest_ouster_idx][1])
+                ouster_points = pointcloud2_to_array(closest_ouster[1])
 
                 print(f"\nFrame {frame_idx}:")
                 print(f"  ZED2i points: {len(zed_points)}")
@@ -183,7 +243,6 @@ def extract_pointclouds(bag_path, topics, num_frames, output_dir):
                 print(f"  Saved to {zed_path.name} and {ouster_path.name}")
 
                 extracted_pairs.append((str(zed_path), str(ouster_path), zed_ts))
-                frame_idx += 1
 
             except Exception as e:
                 print(f"  Error processing frame: {e}")
@@ -209,6 +268,8 @@ if __name__ == "__main__":
         config['bag_path'],
         config['topics'],
         config['num_frames'],
-        config['output_dir']
+        config['output_dir'],
+        config.get('frame_timestep_sec'),
+        config.get('sync', {}).get('max_diff_ms', 40.0),
     )
 

@@ -18,6 +18,8 @@ Edit `config.yaml`:
 - Set `bag_path` to your MCAP file
 - Update topic names for your sensors
 - Adjust `num_frames` (5 is a good default)
+- Optionally set `frame_timestep_sec` to space frames by elapsed time
+- Set `sync.max_diff_ms` to control timestamp pairing tolerance
 - Set initial transform estimate if known
 
 ### 2. Run Calibration
@@ -49,6 +51,10 @@ topics:
   ouster: "/ouster/points"
 
 num_frames: 5
+frame_timestep_sec: 2.0
+
+sync:
+  max_diff_ms: 40.0
 
 initial_transform:
   x: 0.0
@@ -76,6 +82,7 @@ rosbags-info /path/to/your/bag.mcap
 - Increase `num_frames` for more robust result
 - Verify scene is static during recording
 - Ensure sufficient geometric features in overlap
+- Tune `icp.stages` and `preprocessing.overlap_padding`
 
 ## Tips for Good Calibration
 

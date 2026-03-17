@@ -5,6 +5,7 @@ Perform ICP calibration between ZED2i and Ouster point clouds
 
 import numpy as np
 import open3d as o3d
+from copy import deepcopy
 from pathlib import Path
 from scipy.spatial.transform import Rotation
 
@@ -46,6 +47,9 @@ def preprocess_point_cloud(pcd, voxel_size, remove_outliers=True, nb_neighbors=2
     Returns:
         Preprocessed point cloud
     """
+    if len(pcd.points) == 0:
+        raise ValueError("Point cloud is empty")
+
     print(f"  Original points: {len(pcd.points)}")
     
     # Downsample with robust voxel size handling
@@ -104,10 +108,80 @@ def preprocess_point_cloud(pcd, voxel_size, remove_outliers=True, nb_neighbors=2
     return pcd_down
 
 
-def perform_icp(source, target, initial_transform, max_iterations=100, 
-                max_correspondence_distance=0.5, relative_fitness=1e-6, relative_rmse=1e-6):
+def build_registration_stages(icp_params, preprocessing_params):
+    """Build coarse-to-fine registration stages from configuration."""
+    configured_stages = icp_params.get('stages') or []
+    method = str(icp_params.get('method', 'generalized')).strip().lower()
+    relative_fitness = float(icp_params.get('relative_fitness', 1e-6))
+    relative_rmse = float(icp_params.get('relative_rmse', 1e-6))
+
+    if configured_stages:
+        stages = []
+        for stage in configured_stages:
+            stages.append({
+                'method': str(stage.get('method', method)).strip().lower(),
+                'voxel_size': float(stage.get('voxel_size', preprocessing_params.get('voxel_size', 0.2))),
+                'max_iterations': int(stage.get('max_iterations', icp_params.get('max_iterations', 100))),
+                'max_correspondence_distance': float(
+                    stage.get('max_correspondence_distance', icp_params.get('max_correspondence_distance', 0.5))
+                ),
+                'relative_fitness': float(stage.get('relative_fitness', relative_fitness)),
+                'relative_rmse': float(stage.get('relative_rmse', relative_rmse)),
+            })
+        return stages
+
+    return [{
+        'method': method,
+        'voxel_size': float(preprocessing_params.get('voxel_size', 0.2)),
+        'max_iterations': int(icp_params.get('max_iterations', 100)),
+        'max_correspondence_distance': float(icp_params.get('max_correspondence_distance', 0.5)),
+        'relative_fitness': relative_fitness,
+        'relative_rmse': relative_rmse,
+    }]
+
+
+def crop_to_overlap(source, target, initial_transform, padding=0.5, min_crop_points=500):
     """
-    Perform point-to-plane ICP registration
+    Transform source into target frame with the initial estimate, then crop both clouds
+    to their shared axis-aligned bounding box intersection.
+    """
+    source_in_target = deepcopy(source)
+    source_in_target.transform(initial_transform)
+
+    source_bbox = source_in_target.get_axis_aligned_bounding_box()
+    target_bbox = target.get_axis_aligned_bounding_box()
+
+    min_bound = np.maximum(source_bbox.get_min_bound(), target_bbox.get_min_bound())
+    max_bound = np.minimum(source_bbox.get_max_bound(), target_bbox.get_max_bound())
+
+    if np.any(min_bound >= max_bound):
+        print("  Overlap crop skipped: initial transform produced no bounding-box intersection")
+        return source_in_target, target
+
+    padding = max(0.0, float(padding))
+    min_bound -= padding
+    max_bound += padding
+    bbox = o3d.geometry.AxisAlignedBoundingBox(min_bound=min_bound, max_bound=max_bound)
+
+    cropped_source = source_in_target.crop(bbox)
+    cropped_target = target.crop(bbox)
+
+    if len(cropped_source.points) < min_crop_points or len(cropped_target.points) < min_crop_points:
+        print("  Overlap crop skipped: too few points remained after cropping")
+        return source_in_target, target
+
+    print("  Applied overlap crop in target frame")
+    print(f"    Source points after crop: {len(cropped_source.points)}")
+    print(f"    Target points after crop: {len(cropped_target.points)}")
+
+    return cropped_source, cropped_target
+
+
+def perform_registration(source, target, initial_transform, method="generalized",
+                         max_iterations=100, max_correspondence_distance=0.5,
+                         relative_fitness=1e-6, relative_rmse=1e-6):
+    """
+    Perform registration using the requested ICP variant.
     
     Args:
         source: Source point cloud (to be transformed)
@@ -139,20 +213,48 @@ def perform_icp(source, target, initial_transform, max_iterations=100,
     except Exception:
         relative_rmse = 1e-6
 
-    print("\nPerforming ICP alignment...")
+    method = str(method).strip().lower()
+
+    print("\nPerforming registration...")
+    print(f"  Method: {method}")
     print(f"  Max iterations: {max_iterations}")
     print(f"  Max correspondence distance: {max_correspondence_distance}")
-    
-    # Point-to-plane ICP
-    result = o3d.pipelines.registration.registration_icp(
-        source, target, max_correspondence_distance, initial_transform,
-        o3d.pipelines.registration.TransformationEstimationPointToPlane(),
-        o3d.pipelines.registration.ICPConvergenceCriteria(
-            relative_fitness=relative_fitness,
-            relative_rmse=relative_rmse,
-            max_iteration=max_iterations
-        )
+
+    criteria = o3d.pipelines.registration.ICPConvergenceCriteria(
+        relative_fitness=relative_fitness,
+        relative_rmse=relative_rmse,
+        max_iteration=max_iterations
     )
+
+    if method == "generalized":
+        try:
+            result = o3d.pipelines.registration.registration_generalized_icp(
+                source,
+                target,
+                max_correspondence_distance,
+                initial_transform,
+                o3d.pipelines.registration.TransformationEstimationForGeneralizedICP(),
+                criteria,
+            )
+        except AttributeError:
+            print("  Generalized ICP is unavailable in this Open3D build, falling back to point-to-plane")
+            result = o3d.pipelines.registration.registration_icp(
+                source,
+                target,
+                max_correspondence_distance,
+                initial_transform,
+                o3d.pipelines.registration.TransformationEstimationPointToPlane(),
+                criteria,
+            )
+    else:
+        result = o3d.pipelines.registration.registration_icp(
+            source,
+            target,
+            max_correspondence_distance,
+            initial_transform,
+            o3d.pipelines.registration.TransformationEstimationPointToPlane(),
+            criteria,
+        )
     
     print(f"  Fitness: {result.fitness:.6f}")
     print(f"  Inlier RMSE: {result.inlier_rmse:.6f}")
@@ -160,13 +262,54 @@ def perform_icp(source, target, initial_transform, max_iterations=100,
     return result
 
 
-def average_transformations(transformations):
+def filter_registration_results(results, icp_params):
+    """Keep only the strongest frame registrations before averaging."""
+    if len(results) <= 1:
+        return results
+
+    min_fitness = float(icp_params.get('min_fitness', 0.25))
+    max_inlier_rmse = float(icp_params.get('max_inlier_rmse', 0.25))
+    min_keep_ratio = float(icp_params.get('min_keep_ratio', 0.6))
+    min_keep_count = max(1, int(np.ceil(len(results) * min_keep_ratio)))
+
+    fitnesses = np.array([result['fitness'] for result in results], dtype=float)
+    rmses = np.array([result['inlier_rmse'] for result in results], dtype=float)
+
+    adaptive_min_fitness = max(min_fitness, float(np.median(fitnesses) * 0.8))
+    median_rmse = float(np.median(rmses))
+    adaptive_max_rmse = max_inlier_rmse
+    if np.isfinite(median_rmse) and median_rmse > 0:
+        adaptive_max_rmse = min(max_inlier_rmse, median_rmse * 1.5)
+
+    selected = [
+        result for result in results
+        if result['fitness'] >= adaptive_min_fitness and result['inlier_rmse'] <= adaptive_max_rmse
+    ]
+
+    print("\nFiltering frame registrations before averaging...")
+    print(f"  Adaptive min fitness: {adaptive_min_fitness:.6f}")
+    print(f"  Adaptive max RMSE: {adaptive_max_rmse:.6f}")
+    print(f"  Frames passing filters: {len(selected)}/{len(results)}")
+
+    if len(selected) < min_keep_count:
+        print("  Too few frames passed filters, keeping the best-scoring results instead")
+        ranked = sorted(
+            results,
+            key=lambda result: (-result['fitness'], result['inlier_rmse'])
+        )
+        selected = ranked[:min_keep_count]
+
+    return selected
+
+
+def average_transformations(results):
     """
     Average multiple transformation matrices
     
-    This uses a simple approach: average translations and average rotations (as quaternions)
-    For more robust results, consider using robust statistics
+    This uses weighted averages based on registration quality.
     """
+    transformations = [result['transformation'] for result in results]
+
     if len(transformations) == 1:
         return transformations[0]
     
@@ -176,13 +319,19 @@ def average_transformations(transformations):
     translations = []
     rotations = []
     
-    for T in transformations:
+    weights = []
+
+    for result, T in zip(results, transformations):
         translations.append(T[:3, 3])
         r = Rotation.from_matrix(T[:3, :3])
         rotations.append(r)
+        weights.append(max(result['fitness'], 1e-6) / max(result['inlier_rmse'], 1e-6))
+
+    weights = np.array(weights, dtype=float)
+    weights /= np.sum(weights)
     
     # Average translation
-    avg_translation = np.mean(translations, axis=0)
+    avg_translation = np.average(np.array(translations), axis=0, weights=weights)
     
     # Average rotation (using quaternion averaging)
     # Convert to quaternions
@@ -194,7 +343,7 @@ def average_transformations(transformations):
         if np.dot(quats[0], quats[i]) < 0:
             quats[i] = -quats[i]
     
-    avg_quat = np.mean(quats, axis=0)
+    avg_quat = np.average(quats, axis=0, weights=weights)
     avg_quat /= np.linalg.norm(avg_quat)  # Normalize
     
     avg_rotation = Rotation.from_quat(avg_quat)
@@ -233,7 +382,8 @@ def calibrate(frame_pairs, initial_transform_params, icp_params, preprocessing_p
     print("Initial transformation matrix:")
     print(initial_transform)
     
-    transformations = []
+    stages = build_registration_stages(icp_params, preprocessing_params)
+    registration_results = []
     
     for idx, (zed_path, ouster_path, timestamp) in enumerate(frame_pairs):
         print(f"\n{'='*60}")
@@ -244,48 +394,86 @@ def calibrate(frame_pairs, initial_transform_params, icp_params, preprocessing_p
         # Load point clouds
         zed_pcd = o3d.io.read_point_cloud(zed_path)
         ouster_pcd = o3d.io.read_point_cloud(ouster_path)
-        
-        # Preprocess point clouds
-        print("\nPreprocessing ZED2i point cloud:")
-        zed_processed = preprocess_point_cloud(
-            zed_pcd,
-            preprocessing_params['voxel_size'],
-            preprocessing_params['remove_outliers'],
-            preprocessing_params['outlier_nb_neighbors'],
-            preprocessing_params['outlier_std_ratio']
-        )
-        
-        print("\nPreprocessing Ouster point cloud:")
-        ouster_processed = preprocess_point_cloud(
-            ouster_pcd,
-            preprocessing_params['voxel_size'],
-            preprocessing_params['remove_outliers'],
-            preprocessing_params['outlier_nb_neighbors'],
-            preprocessing_params['outlier_std_ratio']
-        )
-        
-        # Perform ICP (ZED2i is source, Ouster is target)
-        result = perform_icp(
-            zed_processed,
-            ouster_processed,
-            initial_transform,
-            icp_params['max_iterations'],
-            icp_params['max_correspondence_distance'],
-            icp_params['relative_fitness'],
-            icp_params['relative_rmse']
-        )
-        
-        transformations.append(result.transformation)
+
+        # Bring the source into the target frame using the manual estimate first.
+        if preprocessing_params.get('crop_overlap', True):
+            print("\nApplying overlap crop:")
+            zed_registration, ouster_registration = crop_to_overlap(
+                zed_pcd,
+                ouster_pcd,
+                initial_transform,
+                preprocessing_params.get('overlap_padding', 0.5),
+                int(preprocessing_params.get('min_crop_points', 500)),
+            )
+        else:
+            zed_registration = deepcopy(zed_pcd)
+            zed_registration.transform(initial_transform)
+            ouster_registration = ouster_pcd
+
+        current_delta = np.eye(4)
+        result = None
+
+        for stage_idx, stage in enumerate(stages):
+            print(f"\nStage {stage_idx + 1}/{len(stages)}")
+            print(f"  Voxel size: {stage['voxel_size']}")
+            print(f"  Max correspondence distance: {stage['max_correspondence_distance']}")
+
+            print("\nPreprocessing ZED2i point cloud:")
+            zed_processed = preprocess_point_cloud(
+                deepcopy(zed_registration),
+                stage['voxel_size'],
+                preprocessing_params['remove_outliers'],
+                preprocessing_params['outlier_nb_neighbors'],
+                preprocessing_params['outlier_std_ratio']
+            )
+
+            print("\nPreprocessing Ouster point cloud:")
+            ouster_processed = preprocess_point_cloud(
+                deepcopy(ouster_registration),
+                stage['voxel_size'],
+                preprocessing_params['remove_outliers'],
+                preprocessing_params['outlier_nb_neighbors'],
+                preprocessing_params['outlier_std_ratio']
+            )
+
+            result = perform_registration(
+                zed_processed,
+                ouster_processed,
+                current_delta,
+                method=stage['method'],
+                max_iterations=stage['max_iterations'],
+                max_correspondence_distance=stage['max_correspondence_distance'],
+                relative_fitness=stage['relative_fitness'],
+                relative_rmse=stage['relative_rmse'],
+            )
+            current_delta = result.transformation
+
+        if result is None:
+            continue
+
+        final_frame_transform = current_delta @ initial_transform
+        registration_results.append({
+            'transformation': final_frame_transform,
+            'fitness': float(result.fitness),
+            'inlier_rmse': float(result.inlier_rmse),
+        })
         
         # Print transformation for this pair
-        x, y, z, roll, pitch, yaw = matrix_to_xyz_rpy(result.transformation)
+        x, y, z, roll, pitch, yaw = matrix_to_xyz_rpy(final_frame_transform)
         print(f"\nTransformation for frame {idx}:")
         print(f"  Translation: x={x:.6f}, y={y:.6f}, z={z:.6f}")
         print(f"  Rotation (rad): roll={roll:.6f}, pitch={pitch:.6f}, yaw={yaw:.6f}")
         print(f"  Rotation (deg): roll={np.degrees(roll):.2f}, pitch={np.degrees(pitch):.2f}, yaw={np.degrees(yaw):.2f}")
+        print(f"  Final-stage fitness: {result.fitness:.6f}")
+        print(f"  Final-stage RMSE: {result.inlier_rmse:.6f}")
     
+    if not registration_results:
+        raise RuntimeError("No valid frame registrations were produced")
+
+    selected_results = filter_registration_results(registration_results, icp_params)
+
     # Average transformations if multiple frames
-    final_transform = average_transformations(transformations)
+    final_transform = average_transformations(selected_results)
     
     print(f"\n{'='*60}")
     print("FINAL CALIBRATION RESULT")
